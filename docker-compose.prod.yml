@@ -1,0 +1,82 @@
+# PromptCraft in production (one server, e.g. AWS EC2).
+#
+#   Start / update:  ./deploy/deploy.sh
+#   (it runs: docker compose -f docker-compose.prod.yml --env-file deploy/.env up -d --build)
+#
+# All settings and secrets live in deploy/.env (copy deploy/.env.example).
+name: promptcraft
+
+x-backend: &backend
+  build: ./BACKEND
+  image: promptcraft-backend:latest
+  restart: unless-stopped
+  env_file: deploy/.env
+  environment:
+    DATABASE_URL: postgres://promptcraft:${POSTGRES_PASSWORD}@db:5432/promptcraft
+    DEBUG: "False"
+    ALLOWED_HOSTS: ${DOMAIN},127.0.0.1   # 127.0.0.1 = the container's own health check (port 8000 is not public)
+    FRONTEND_URL: https://${DOMAIN}
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  # Database - only reachable by the other containers, never from the internet
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: promptcraft
+      POSTGRES_USER: promptcraft
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U promptcraft -d promptcraft"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Django API (runs migrations on start; "healthy" once it answers requests)
+  backend:
+    <<: *backend
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/admin/login/', timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      retries: 12
+      start_period: 20s
+
+  # Once a day: delete uploads that were never sent in a conversation
+  scheduler:
+    <<: *backend
+    entrypoint: ["sh", "-c", "while true; do python manage.py cleanup_attachments; sleep 86400; done"]
+    depends_on:
+      backend:
+        condition: service_healthy   # wait until migrations have created the tables
+
+  # Website + automatic HTTPS (Let's Encrypt) + forwards /api to Django
+  web:
+    build:
+      context: ./CLIENT
+      args:
+        VITE_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in deploy/.env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data        # HTTPS certificates
+      - caddy_config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

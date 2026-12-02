@@ -1,0 +1,54 @@
+# Local PostgreSQL for PromptCraft.
+#   Start:  docker compose up -d
+#   Stop:   docker compose stop
+#   Logs:   docker compose logs -f db
+# The password comes from the .env file next to this file (POSTGRES_PASSWORD),
+# and BACKEND/.env has the matching DATABASE_URL.
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: promptcraft-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: promptcraft
+      POSTGRES_USER: promptcraft
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the .env file next to docker-compose.yml}
+    ports:
+      - "127.0.0.1:5432:5432"   # only reachable from this computer
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U promptcraft -d promptcraft"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # pgAdmin: view the database as tables in your browser -> http://localhost:5050
+  # Runs in "desktop mode" (no pgAdmin login) and is only reachable from this computer.
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: promptcraft-pgadmin
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@example.com
+      PGADMIN_DEFAULT_PASSWORD: ${POSTGRES_PASSWORD}
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    # Write the DB password to a pgpass file so the pre-configured server connects without asking
+    entrypoint:
+      - /bin/sh
+      - -c
+      - printf 'db:5432:*:promptcraft:%s\n' "$$POSTGRES_PASSWORD" > /var/lib/pgadmin/pgpass && chmod 600 /var/lib/pgadmin/pgpass && exec /entrypoint.sh
+    ports:
+      - "127.0.0.1:5050:80"
+    volumes:
+      - pgadmin:/var/lib/pgadmin
+      - ./pgadmin/servers.json:/pgadmin4/servers.json:ro
+
+volumes:
+  pgdata:
+  pgadmin:
